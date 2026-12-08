@@ -1,0 +1,53 @@
+services:
+  lgtm:
+    image: grafana/otel-lgtm:${LGTM_VERSION}
+    container_name: lgtm
+    ports:
+      - "3000:3000"   # Grafana (user/password: admin/admin)
+    # NOTE: we do NOT publish lgtm's 4317/4318 on the host. YOUR collector will use those ports.
+    # Inside the Compose network, lgtm still listens for OTLP on lgtm:4317 and lgtm:4318.
+  otelcol:
+    image: otel/opentelemetry-collector-contrib:${OTELCOL_VERSION}
+    container_name: otelcol
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "4317:4317"     # OTLP gRPC
+      - "4318:4318"     # OTLP HTTP
+      - "8888:8888"     # collector internal metrics
+      - "13133:13133"   # health_check
+    depends_on:
+      - lgtm
+  py-app:
+    build: ./apps/py-app
+    container_name: py-app
+    ports: ["5000:5000"]
+    environment:
+      OTEL_SERVICE_NAME: checkout-py
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=dev,team=payments,service.version=1.0.0
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otelcol:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf     # explicit: avoids surprises between gRPC (4317) and HTTP (4318)
+      OTEL_TRACES_EXPORTER: otlp
+      OTEL_METRICS_EXPORTER: otlp
+      OTEL_LOGS_EXPORTER: otlp
+      OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED: "true"   # without this Python does NOT send logs
+      OTEL_METRIC_EXPORT_INTERVAL: "10000"                         # 10 s to see metrics quickly in the lab
+      JAVA_URL: http://java-app:8080
+    depends_on: [otelcol, java-app]
+
+  java-app:
+    build: ./apps/java-app
+    container_name: java-app
+    ports: ["8080:8080"]
+    volumes:
+      - ./otel/opentelemetry-javaagent.jar:/otel/opentelemetry-javaagent.jar:ro
+    environment:
+      JAVA_TOOL_OPTIONS: -javaagent:/otel/opentelemetry-javaagent.jar   # the JVM picks it up: no ENTRYPOINT change
+      OTEL_SERVICE_NAME: pricing-java
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=dev,team=pricing,service.version=1.0.0
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otelcol:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_LOGS_EXPORTER: otlp
+      OTEL_METRIC_EXPORT_INTERVAL: "10000"
+    depends_on: [otelcol]

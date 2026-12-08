@@ -1,0 +1,3 @@
+01-compose/otel/*.jar
+**/target/
+**/__pycache__/
