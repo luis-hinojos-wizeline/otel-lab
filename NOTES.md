@@ -1,15 +1,53 @@
-otel/opentelemetry-collector-contrib: 0.166.0
+# Milestone 1 · First pipeline with Docker Compose
 
-# Milestone 1 · Gotchas
+## Versions used (2026-12-08)
 
-## Port 5000 already in use on macOS (hit it)
+| Component | Version | Where it's set |
+|---|---|---|
+| `otel/opentelemetry-collector-contrib` | 0.166.0 | `01-compose/.env` (`OTELCOL_VERSION`) |
+| `grafana/otel-lgtm` | 0.42.0 | `01-compose/.env` (`LGTM_VERSION`) |
+| OTel Java agent | 2.34.0 | `otel/opentelemetry-javaagent.jar` (`latest` download; check with `unzip -p otel/opentelemetry-javaagent.jar META-INF/MANIFEST.MF \| grep Implementation-Version`) |
+| Python | 3.12.16 (`python:3.12-slim`) | `apps/py-app/Dockerfile` |
+| OTel Python SDK / API | 1.46.1 | installed unpinned by `pip install opentelemetry-distro opentelemetry-exporter-otlp` |
+| OTel Python contrib (`distro`, `instrumentation-*`) | 0.67b1 | same; instrumentations added by `opentelemetry-bootstrap -a install` |
+
+Why write this down: the Java agent and the Python packages are **not pinned** (agent = `latest` URL, pip = no version). Rebuilding next month can silently change behavior. The collector and lgtm are pinned through `.env`.
+
+## Concepts
+
+### Receivers must listen on `0.0.0.0`, not `localhost`
+- Since collector v0.104 the `otlp` receiver's default endpoint is `localhost:4317` / `localhost:4318` (a security hardening: don't expose ports by accident).
+- Inside a container, `localhost` means *that container only*. The apps run in other containers and reach the collector through the Docker network (`otelcol:4318`), which arrives on the container's network interface, not on loopback. With the default, the port is open but nobody outside can connect: `connection refused` from the apps, while `docker compose ps` shows the collector as healthy.
+- Fix (in `collector.yaml`): `endpoint: 0.0.0.0:4317` and `0.0.0.0:4318` = listen on all interfaces. Same for `health_check` (13133) and the self-telemetry Prometheus endpoint (8888).
+- The mirror image on the client side: `OTEL_EXPORTER_OTLP_ENDPOINT` defaults to `http://localhost:4318`, which inside the app container is the app itself, not the collector. That's why Compose sets it to `http://otelcol:4318`.
+- In K8s (Milestone 3) the same rule applies: the pod IP, not loopback, receives the traffic.
+
+### gRPC on 4317 vs. HTTP on 4318
+- OTLP has two transports: **gRPC** (port 4317, HTTP/2) and **HTTP/protobuf** (port 4318, plain HTTP/1.1 with paths `/v1/traces`, `/v1/metrics`, `/v1/logs`). Same data model, different wire.
+- Defaults are **not the same across SDKs**:
+  - **Java agent 2.x** → `http/protobuf` (changed from gRPC in agent 1.x; old blog posts are wrong now).
+  - **Python** → `grpc`. The `opentelemetry-distro` does `os.environ.setdefault(OTEL_EXPORTER_OTLP_PROTOCOL, "grpc")` (checked in the built image).
+- Consequence: pointing Python at `:4318` without setting the protocol sends gRPC to an HTTP port and fails with cryptic errors (or quietly drops data). That's why Compose sets `OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf` on **both** apps explicitly.
+- Rule of thumb: always set endpoint **and** protocol together, and make the port match (4317 ↔ grpc, 4318 ↔ http/protobuf).
+- With HTTP, `OTEL_EXPORTER_OTLP_ENDPOINT` is a *base* URL: the SDK appends `/v1/traces` etc. The per-signal variables (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) are used as-is, without that suffix.
+
+### Logs: Java sends them by default, Python depends on the version
+- **Java agent:** logs are on by default (`OTEL_LOGS_EXPORTER=otlp` is the default in 2.x). The agent instruments Logback/Log4j automatically, so `log.info(...)` in `PriceController` becomes an OTel log record with `trace_id`/`span_id` attached. Nothing to configure.
+- **Python, what the guide says:** you need `OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED=true`, otherwise no logs are sent. That was true for older SDKs, where the logging handler lived in the SDK and was opt-in because Python logs were experimental.
+- **Python, what my versions do (SDK 1.46.1 / contrib 0.67b1):** that variable is **no longer supported**. The SDK only logs a warning if it's set: `OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED is no longer supported. To export standard library logs, install opentelemetry-instrumentation-logging and unset ...`. The handler moved to the `opentelemetry-instrumentation-logging` package, which `opentelemetry-bootstrap -a install` already installed, and it's **on by default** (turn it off with `OTEL_PYTHON_LOG_AUTO_INSTRUMENTATION=false`).
+- Takeaway: the underlying idea still holds (each language's SDK has its own maturity and defaults for logs), but the exact switch has changed. When a variable seems to do nothing, check the SDK startup logs (`docker compose logs py-app`) for deprecation warnings.
+- To confirm: `py-app` logs should show up in Loki with `service_name="checkout-py"` with or without the variable.
+
+## Gotchas
+
+### Port 5000 already in use on macOS (hit it)
 - Symptom: `docker compose up` → `ports are not available: ... listen tcp 0.0.0.0:5000: bind: address already in use`. The image builds fine; the container fails to start.
 - Cause: macOS AirPlay Receiver (`ControlCenter` process) listens on ports 5000 and 7000.
 - Diagnose: `lsof -nP -iTCP:5000 -sTCP:LISTEN`
 - Fix: turn off System Settings → General → AirDrop & Handoff → AirPlay Receiver, or map another host port (`"5001:5000"`) and use `localhost:5001` from the host.
 - Only the host side of `host:container` is affected; container-to-container traffic (collector, java-app) doesn't use host ports.
 
-## Java agent: not in the image, injected at runtime
+### Java agent: not in the image, injected at runtime
 - The Dockerfile has no OTel at all. Compose adds it with a read-only volume (`./otel/opentelemetry-javaagent.jar` → `/otel/`) plus `JAVA_TOOL_OPTIONS=-javaagent:...`.
 - The JVM reads `JAVA_TOOL_OPTIONS` at startup as extra flags, so `ENTRYPOINT` doesn't change. Check: `docker compose logs java-app | head` should show `Picked up JAVA_TOOL_OPTIONS`.
 - This is the same mechanism the Operator uses in Milestone 3 (initContainer copies the jar into an `emptyDir` instead of a bind mount).
