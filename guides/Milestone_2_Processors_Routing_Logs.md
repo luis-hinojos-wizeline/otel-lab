@@ -169,22 +169,26 @@ processors:
 
 Logs pipeline in `01-compose/collector.yaml` (`service.pipelines.logs`): `processors: [memory_limiter, filter/noisy-logs, batch]`. **Don't apply it yet**: first you'll measure without the filter.
 
-Generate controlled load (in another terminal; keep using **that same terminal** for the generators in 2.2, since it defines `$NET`, `$TG` and `$common`). There are 3 generators totaling 10 logs/s, and 5 of them (50 %) are INFO from `svc-new`:
+Generate controlled load (in another terminal). There are 3 generators totaling 10 logs/s, and 5 of them (50 %) are INFO from `svc-new`:
 
 ```bash
 NET=01-compose_default
 TG=ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:latest
-common="--otlp-endpoint otelcol:4317 --otlp-insecure --duration 10m"
+common=(--otlp-endpoint otelcol:4317 --otlp-insecure --duration 10m)   # an array: works in zsh and bash
 
-docker run -d --name tg-new-info  --network $NET $TG logs $common --rate 5 \
+docker run -d --name tg-new-info  --network $NET $TG logs "${common[@]}" --rate 5 \
   --service svc-new --severity-text INFO --severity-number 9 --body "routine event"
-docker run -d --name tg-new-error --network $NET $TG logs $common --rate 1 \
+docker run -d --name tg-new-error --network $NET $TG logs "${common[@]}" --rate 1 \
   --service svc-new --severity-text ERROR --severity-number 17 --body "reconciliation failed"
-docker run -d --name tg-legacy    --network $NET $TG logs $common --rate 4 \
+docker run -d --name tg-legacy    --network $NET $TG logs "${common[@]}" --rate 4 \
   --service svc-legacy --severity-text INFO --severity-number 9 --body "legacy operation"
+
+docker ps -a --filter name=tg-     # all 3 must be "Up"; "Exited" means they failed (see below)
 ```
 
-> `telemetrygen` flags change between versions. If one fails, check `docker run --rm $TG logs --help`.
+> **Why an array and `"${common[@]}"`:** with `common="--otlp-endpoint … --duration 10m"` and an unquoted `$common`, bash splits the string into separate flags, but **zsh (the macOS default) doesn't**: telemetrygen receives the whole string as one argument, fails with `unknown flag: --otlp-endpoint otelcol:4317 --otlp-insecure --duration 10m` and the container exits right away. An array expands to one argument per element in both shells.
+>
+> If a generator shows `Exited`, read its error with `docker logs tg-new-info 2>&1 | grep -i error`, remove it with `docker rm -f tg-new-info tg-new-error tg-legacy` and run it again. `telemetrygen` flags also change between versions: if one is rejected, check `docker run --rm $TG logs --help`.
 
 **Measure before and after** (from `01-compose/`):
 
@@ -209,15 +213,20 @@ docker rm -f tg-new-info tg-new-error tg-legacy
 
 ### 2.2 Traces: probabilistic vs. tail sampling
 
-Trace load (≈ 12 traces/s): 10 normal, 1 with an error and 1 slow.
+Trace load (≈ 12 traces/s): 10 normal, 1 with an error and 1 slow. The variables are defined again in case you're in a new terminal:
 
 ```bash
-docker run -d --name tg-normal --network $NET $TG traces $common --rate 10 \
+NET=01-compose_default
+TG=ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:latest
+common=(--otlp-endpoint otelcol:4317 --otlp-insecure --duration 10m)
+docker run -d --name tg-normal --network $NET $TG traces "${common[@]}" --rate 10 \
   --service checkout --span-duration 50ms --otlp-attributes 'deployment.environment.name="dev"'
-docker run -d --name tg-error  --network $NET $TG traces $common --rate 1 \
+docker run -d --name tg-error  --network $NET $TG traces "${common[@]}" --rate 1 \
   --service checkout --status-code Error  --otlp-attributes 'deployment.environment.name="prod"'
-docker run -d --name tg-slow   --network $NET $TG traces $common --rate 1 \
+docker run -d --name tg-slow   --network $NET $TG traces "${common[@]}" --rate 1 \
   --service checkout --span-duration 800ms --otlp-attributes 'deployment.environment.name="prod"'
+
+docker ps -a --filter name=tg-     # all 3 must be "Up"
 ```
 
 **Experiment A: `probabilistic_sampler` at 50 %.**
@@ -542,6 +551,7 @@ kill %1
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
+| Nothing from `svc-new`/`svc-legacy` in Loki; `tg-*` containers `Exited` | `unknown flag` because zsh didn't split `$common` into separate flags | Use the `common=(…)` array and `"${common[@]}"`; check with `docker logs <container>` |
 | `filter` drops nothing | Badly written condition, or attribute in *resource* vs. *log* | Use the `debug` exporter with `detailed` to see where the attribute lives |
 | `filter` drops **everything** | Condition always true (e.g. `!=` instead of `==`) | Try `error_mode: propagate` first to surface errors |
 | Tail sampling doesn't keep errors | The error span arrives after `decision_wait` | Raise `decision_wait`; check the `..._late_span_...` metrics |
