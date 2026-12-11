@@ -35,11 +35,14 @@ cd "$(git rev-parse --show-toplevel)/01-compose"
 git branch --show-current      # must be your practice/<your-username> branch, not master
 ```
 
+Milestone 1 ended with `docker compose down`, so the stack is stopped. You'll start it at the end of this setup (0.5), once Jaeger and the self-scrape are in place.
+
 ### 0.1 Jaeger as a second vendor
 
-In `docker-compose.yaml`:
+In `01-compose/docker-compose.yaml`, under `services:`:
 
 ```yaml
+# File: 01-compose/docker-compose.yaml · add under services:
   jaeger:
     image: jaegertracing/jaeger:latest     # Jaeger v2 (built on top of the OTel collector). Pin the version.
     container_name: jaeger
@@ -50,9 +53,10 @@ In `docker-compose.yaml`:
 
 ### 0.2 The collector's own metrics into Prometheus
 
-In Milestone 1 you exposed `:8888/metrics`. Now make the collector **scrape itself** and send those metrics to lgtm so you can chart them:
+In Milestone 1 you exposed `:8888/metrics`. Now make the collector **scrape itself** and send those metrics to lgtm so you can chart them. In `01-compose/collector.yaml`:
 
 ```yaml
+# File: 01-compose/collector.yaml · add under receivers:
 receivers:
   prometheus/self:
     config:
@@ -70,6 +74,7 @@ Create `01-compose/measure.sh`. It takes a "snapshot" of the internal counters, 
 
 ```bash
 #!/usr/bin/env bash
+# File: 01-compose/measure.sh
 # usage: ./measure.sh 60 'otelcol_(receiver_accepted|exporter_sent)_(spans|log_records)'
 SECS=${1:-60}; PATTERN=${2:-'otelcol_(receiver_accepted|exporter_sent|processor_(incoming|outgoing)_items)'}
 snap() { curl -s localhost:8888/metrics | grep -E "^($PATTERN)" | sort; }
@@ -83,6 +88,44 @@ chmod +x measure.sh
 ```
 
 > Exact names vary by version (e.g. the `_total` suffix). If the `grep` finds nothing, run `curl -s localhost:8888/metrics | grep ^otelcol_ | cut -d'{' -f1 | sort -u` and adjust the pattern.
+
+### 0.4 How to apply a change
+
+You'll do this after every block.
+
+The collector reads `collector.yaml` **only at startup**, and Compose only applies changes to `docker-compose.yaml` when it **recreates** a container. So every time this guide says "apply the change", run from `01-compose/`:
+
+```bash
+cd "$(git rev-parse --show-toplevel)/01-compose"
+# 1. Validate the config (no output = valid)
+docker run --rm -v "$PWD/collector.yaml:/c.yaml:ro" \
+  otel/opentelemetry-collector-contrib:latest validate --config=/c.yaml
+# 2. Recreate the collector so it picks up collector.yaml and any docker-compose.yaml change
+docker compose up -d --force-recreate otelcol
+# 3. Check it started cleanly
+docker compose logs --tail 20 otelcol
+curl -s localhost:13133 | jq .status       # "Server available"
+```
+
+| What you changed | Command |
+|---|---|
+| `collector.yaml` | `docker compose up -d --force-recreate otelcol` (after validating) |
+| `otelcol` in `docker-compose.yaml` (volumes, ports) | `docker compose up -d --force-recreate otelcol` |
+| A new service in `docker-compose.yaml` (e.g. `jaeger`) | `docker compose up -d <service>` |
+| App code (`apps/py-app/app.py`) | `docker compose up -d --build py-app` |
+
+> `docker compose restart otelcol` is **not** enough: it reuses the container, ignores changes to `docker-compose.yaml` and, with editors that save by replacing the file, may keep reading the old `collector.yaml`.
+
+### 0.5 Start the stack
+
+```bash
+cd "$(git rev-parse --show-toplevel)/01-compose"
+docker compose up -d              # lgtm, otelcol (with prometheus/self), py-app, java-app and the new jaeger
+docker compose ps                 # 5 services "running"
+curl -s localhost:13133 | jq .status
+```
+
+Open Jaeger at <http://localhost:16686>. In Grafana (**Explore → Prometheus**) the `otelcol_*` metrics should show up after ~30 s: that's `prometheus/self` working.
 
 ---
 
@@ -114,6 +157,7 @@ Write this order in `NOTES.md` in your own words. You should be able to explain 
 Scenario: a newly onboarded service (`svc-new`) is very noisy. The goal is to reduce volume (and cost) without losing the ability to diagnose problems.
 
 ```yaml
+# File: 01-compose/collector.yaml · add under processors:
 processors:
   filter/noisy-logs:
     error_mode: ignore
@@ -123,9 +167,9 @@ processors:
         - 'resource.attributes["service.name"] == "svc-new" and severity_number < SEVERITY_NUMBER_WARN'
 ```
 
-Logs pipeline: `processors: [memory_limiter, filter/noisy-logs, batch]`.
+Logs pipeline in `01-compose/collector.yaml` (`service.pipelines.logs`): `processors: [memory_limiter, filter/noisy-logs, batch]`. **Don't apply it yet**: first you'll measure without the filter.
 
-Generate controlled load (in another terminal). There are 3 generators totaling 10 logs/s, and 5 of them (50 %) are INFO from `svc-new`:
+Generate controlled load (in another terminal; keep using **that same terminal** for the generators in 2.2, since it defines `$NET`, `$TG` and `$common`). There are 3 generators totaling 10 logs/s, and 5 of them (50 %) are INFO from `svc-new`:
 
 ```bash
 NET=01-compose_default
@@ -142,10 +186,18 @@ docker run -d --name tg-legacy    --network $NET $TG logs $common --rate 4 \
 
 > `telemetrygen` flags change between versions. If one fails, check `docker run --rm $TG logs --help`.
 
-**Measure before and after:**
+**Measure before and after** (from `01-compose/`):
 
-1. Comment out `filter/noisy-logs` in the pipeline, run `docker compose restart otelcol` and then `./measure.sh 60 'otelcol_(receiver_accepted|exporter_sent)_log_records'`.
-2. Enable the filter, restart the collector and measure again.
+1. **Without the filter:** comment out `filter/noisy-logs` in the logs pipeline of `collector.yaml` and apply the change:
+   ```bash
+   docker compose up -d --force-recreate otelcol
+   ./measure.sh 60 'otelcol_(receiver_accepted|exporter_sent)_log_records'
+   ```
+2. **With the filter:** uncomment it, validate and apply again ([0.4](#04-how-to-apply-a-change)), then measure:
+   ```bash
+   docker compose up -d --force-recreate otelcol
+   ./measure.sh 60 'otelcol_(receiver_accepted|exporter_sent)_log_records'
+   ```
 
 Expected: `receiver_accepted_log_records` ≈ 10/s in both measurements, and `exporter_sent_log_records{exporter="otlphttp/lgtm"}` goes from ≈ 10/s to ≈ 5/s.
 
@@ -171,16 +223,18 @@ docker run -d --name tg-slow   --network $NET $TG traces $common --rate 1 \
 **Experiment A: `probabilistic_sampler` at 50 %.**
 
 ```yaml
+# File: 01-compose/collector.yaml · add under processors:
 processors:
   probabilistic_sampler:
     sampling_percentage: 50
 ```
 
-Traces pipeline: `[memory_limiter, probabilistic_sampler, batch]`. Measure, then search Tempo for traces with `status = error`. **You lost ~50 % of the errors.** That's why a probabilistic sampler alone isn't enough.
+Traces pipeline in `01-compose/collector.yaml`: `[memory_limiter, probabilistic_sampler, batch]`. Validate and apply the change (`docker compose up -d --force-recreate otelcol`), measure with `./measure.sh 60 'otelcol_(receiver_accepted|exporter_sent)_spans'`, then search Tempo for traces with `status = error`. **You lost ~50 % of the errors.** That's why a probabilistic sampler alone isn't enough.
 
 **Experiment B: `tail_sampling`**, which keeps what matters:
 
 ```yaml
+# File: 01-compose/collector.yaml · add under processors:
 processors:
   tail_sampling:
     decision_wait: 10s          # how long to wait for the full trace before deciding
@@ -197,7 +251,7 @@ processors:
         probabilistic: { sampling_percentage: 50 }
 ```
 
-Pipeline: `[memory_limiter, tail_sampling, batch]`. **Don't combine both samplers**: the probabilistic one would drop errors before tail sampling sees them.
+Traces pipeline: `[memory_limiter, tail_sampling, batch]` (remove `probabilistic_sampler` from it). **Don't combine both samplers**: the probabilistic one would drop errors before tail sampling sees them. Validate, apply (`docker compose up -d --force-recreate otelcol`) and measure again.
 
 Expected: ≈ 12 traces/s in and ≈ 7 out (1 error + 1 slow + ~5 normal). In Tempo, **100 %** of the error traces are still there.
 
@@ -213,9 +267,10 @@ Leave the 3 trace generators running: you'll use them in section 4.
 
 ### 3.1 Generate "fake" PII from the app
 
-Add to `apps/py-app/app.py`:
+Add to `01-compose/apps/py-app/app.py`, **before** the `if __name__ == "__main__":` block (routes registered after `app.run()` never exist):
 
 ```python
+# File: 01-compose/apps/py-app/app.py · add before if __name__ == "__main__":
 @app.get("/payment")
 def payment():
     # tax_id uses the Mexican RFC format; adapt the regex in 3.2 to your country's ID format
@@ -231,7 +286,10 @@ def payment():
     return "ok\n"
 ```
 
+Rebuild and recreate only `py-app` (the code is baked into the image, so a `restart` would keep running the old code):
+
 ```bash
+cd "$(git rev-parse --show-toplevel)/01-compose"
 docker compose up -d --build py-app
 for i in $(seq 1 20); do curl -s localhost:5000/payment >/dev/null; done
 ```
@@ -243,6 +301,7 @@ for i in $(seq 1 20); do curl -s localhost:5000/payment >/dev/null; done
 Regex **without backslashes** (`[0-9]`, `[.]`) to avoid escaping problems between YAML and OTTL:
 
 ```yaml
+# File: 01-compose/collector.yaml · add under processors:
 processors:
   transform/pii:
     error_mode: ignore
@@ -261,6 +320,7 @@ processors:
 ### 3.3 `redaction` (blocklist over span attributes)
 
 ```yaml
+# File: 01-compose/collector.yaml · add under processors:
 processors:
   redaction:
     allow_all_keys: true            # don't delete keys; only mask VALUES that match
@@ -269,11 +329,18 @@ processors:
     summary: info                   # adds redaction.* attributes describing what was masked
 ```
 
-Pipelines:
+Pipelines in `01-compose/collector.yaml`:
 - traces: `[memory_limiter, transform/pii, redaction, tail_sampling, batch]`
 - logs: `[memory_limiter, filter/noisy-logs, transform/pii, batch]`
 
-Repeat the 20 calls to `/payment`. Loki should show `customer=[EMAIL] card=[CARD] tax_id=[TAX_ID]`. Tempo should show `user.email=[EMAIL]` and `payment.card=****`.
+Validate and apply the change, then repeat the 20 calls to `/payment`:
+
+```bash
+docker compose up -d --force-recreate otelcol
+for i in $(seq 1 20); do curl -s localhost:5000/payment >/dev/null; done
+```
+
+Only data sent **after** the collector was recreated is masked. Loki should show `customer=[EMAIL] card=[CARD] tax_id=[TAX_ID]`. Tempo should show `user.email=[EMAIL]` and `payment.card=****`.
 
 | | `transform` (OTTL) | `redaction` |
 |---|---|---|
@@ -289,9 +356,10 @@ Repeat the 20 calls to `/payment`. Loki should show `customer=[EMAIL] card=[CARD
 
 Exercise rule: traces with `deployment.environment.name = prod` go to **lgtm and Jaeger**; everything else (dev) goes **only to Jaeger**.
 
-A *connector* is an exporter of one pipeline and a receiver of another at the same time:
+A *connector* is an exporter of one pipeline and a receiver of another at the same time. In `01-compose/collector.yaml`, add the `connectors:` section, add `otlp/jaeger` and the queue/retry settings to `exporters:`, and **replace** the `traces` pipeline with the three below (leave `metrics` and `logs` as they are):
 
 ```yaml
+# File: 01-compose/collector.yaml · add connectors:, update exporters: and service.pipelines.traces
 connectors:
   routing:
     default_pipelines: [traces/jaeger]          # anything that doesn't match a rule
@@ -326,6 +394,14 @@ service:
 ```
 
 > The routing connector syntax has evolved (`statement` vs. `condition`, and the `context` field). If `validate` fails, check the `routingconnector` README for your version.
+
+Make sure Jaeger is running (you started it in 0.5), then validate and apply:
+
+```bash
+docker compose up -d jaeger                       # no-op if it's already running
+docker compose up -d --force-recreate otelcol
+docker compose logs --tail 20 otelcol             # no "connection refused" to jaeger:4317
+```
 
 **Verify:**
 - Jaeger (<http://localhost:16686>) shows both `dev` and `prod` traces.
@@ -362,6 +438,7 @@ docker rm -f tg-normal tg-error tg-slow
 Create `01-compose/loggen.py` (runs on your machine, no dependencies, writes to `01-compose/logs/`):
 
 ```python
+# File: 01-compose/loggen.py
 import datetime, json, random, sys, time, uuid
 
 INCIDENT = "--incident" in sys.argv
@@ -384,20 +461,27 @@ with open("logs/legacy.log", "a", buffering=1) as f:
         time.sleep(0.05)
 ```
 
+From `01-compose/` (`01-compose/logs/` is already ignored by the root `.gitignore`):
+
 ```bash
-mkdir -p logs && echo "01-compose/logs/" >> ../.gitignore
-python3 loggen.py &     # baseline (leave it running)
+cd "$(git rev-parse --show-toplevel)/01-compose"
+mkdir -p logs
+python3 loggen.py &     # baseline (leave it running in this terminal)
 ```
 
 ### 5.2 `filelog` with JSON parsing
 
-Mount the folder into the collector (`docker-compose.yaml` → `otelcol.volumes`):
+Mount the folder into the collector, in `01-compose/docker-compose.yaml` under `otelcol.volumes` (below the `collector.yaml` mount):
 
 ```yaml
+# File: 01-compose/docker-compose.yaml · add under services.otelcol.volumes:
       - ./logs:/var/log/lab:ro
 ```
 
+Add the receiver to `01-compose/collector.yaml`:
+
 ```yaml
+# File: 01-compose/collector.yaml · add under receivers:
 receivers:
   filelog/legacy:
     include: [/var/log/lab/*.log]
@@ -421,7 +505,16 @@ receivers:
 # service.pipelines.logs.receivers: [otlp, filelog/legacy]
 ```
 
-Validate, restart the collector and check in Loki with `{service_name="payments-legacy"}`:
+Validate and apply. Here **both** files changed, and the new volume only exists once the container is recreated (a `restart` would leave `/var/log/lab` empty):
+
+```bash
+docker compose up -d --force-recreate otelcol
+docker inspect otelcol --format '{{json .Mounts}}' | jq   # must include ./logs → /var/log/lab
+```
+
+> The contrib image is *distroless* (no shell or `ls` inside), so check the mount from the outside with `docker inspect`.
+
+Check in Loki with `{service_name="payments-legacy"}`:
 - `body` = only the message (no JSON).
 - Correct `detected_level` / severity (`WARN` shows in yellow).
 - The timestamp matches `ts`, not the read time.
@@ -454,7 +547,8 @@ kill %1
 | Tail sampling doesn't keep errors | The error span arrives after `decision_wait` | Raise `decision_wait`; check the `..._late_span_...` metrics |
 | `replace_pattern` doesn't replace | `\` escaping between YAML and OTTL | Regex with classes `[0-9]` and `[.]`; no `\d` or `\.` |
 | A `$` gets "eaten" in the config | The collector expands `${...}` as an environment variable | Write `$$` for a literal `$` |
-| `filelog` reads nothing | `start_at: end` and the file gets no new lines, or the volume path is wrong | `docker exec otelcol ls /var/log/lab`; keep the generator running |
+| A config change has no effect | The collector wasn't recreated, or you used `restart` after editing `docker-compose.yaml` | `docker compose up -d --force-recreate otelcol` ([0.4](#04-how-to-apply-a-change)) |
+| `filelog` reads nothing | `start_at: end` and the file gets no new lines, or the volume isn't mounted (container not recreated after editing `docker-compose.yaml`) | `docker compose up -d --force-recreate otelcol`; `docker inspect otelcol --format '{{json .Mounts}}'`; keep the generator running |
 | The Patterns tab doesn't show up | Low volume or a short time window | Widen the range to the last hour and wait a few minutes |
 
 ---
@@ -478,9 +572,10 @@ kill %1
 
 ## 9. Full reference config
 
-Use it to **compare**, not to copy at the start.
+Use it to **compare** with your `01-compose/collector.yaml`, not to copy at the start.
 
 ```yaml
+# File: 01-compose/collector.yaml (full reference)
 receivers:
   otlp:
     protocols:
@@ -586,10 +681,14 @@ service:
 
 Keep this config: in Milestone 3 it becomes the **gateway** inside Kubernetes.
 
-When you're done, commit on your branch:
+When you're done, stop the generator and the stack, and commit on your branch:
 
 ```bash
+cd "$(git rev-parse --show-toplevel)/01-compose"
+kill %1 2>/dev/null          # loggen.py, if it's still running in this terminal
+docker compose down          # keeps the images: Milestone 3 rebuilds them from apps/
 cd "$(git rev-parse --show-toplevel)"
+git status --short           # logs/ doesn't show up: the root .gitignore covers it
 git add . && git commit -m "Milestone 2: processors, routing and logs"
 ```
 

@@ -27,6 +27,9 @@ Each guide builds on the result of the previous one and is done in order. The wo
 
 - Everything is built **in this same repo**, on your `practice/<your-username>` branch. `master` only holds the guides and an empty `NOTES.md`: you create the `01-compose/`, `02-k8s/` and `03-gitops/` directories at the start of each milestone and they **never go to `master`**.
 - Paths in the guides are relative to the repo root, unless the guide says you're inside a directory. `cd "$(git rev-parse --show-toplevel)"` takes you to the root, wherever you cloned it.
+- Every snippet that belongs to a file starts with a comment naming it, relative to the repo root: `# File: 01-compose/collector.yaml`. If it's only a fragment, the comment says where it goes (`· add under processors:`) or what it replaces.
+- Docker Compose: after changing `collector.yaml` or a service in `docker-compose.yaml`, validate and run `docker compose up -d --force-recreate <service>`; after changing app code, `docker compose up -d --build <service>`. `docker compose restart` does **not** apply Compose changes. See [Milestone 2, section 0.4](Milestone_2_Processors_Routing_Logs.md#04-how-to-apply-a-change).
+- The root `.gitignore` comes from `master` and already ignores what the lab generates (Java agent, `HELP.md`, `target/`, logs, `03-gitops/bootstrap/`), so those files don't show up as changes on any branch.
 - The guides use `latest` for some images to avoid pinning versions that age. **Pin versions** as soon as you confirm them and write them down in `NOTES.md`.
 - Always use the **contrib** distribution of the collector: the others don't include `filelog`, `k8sattributes`, `routing` or `awss3`.
 - Collector components and CRD versions (`v1beta1`, `v1alpha1`) change often. If a `validate` fails, the component's README in [opentelemetry-collector-contrib](https://github.com/open-telemetry/opentelemetry-collector-contrib) wins. Check the current docs before copying examples from blog posts.

@@ -13,7 +13,8 @@ Backends are local and free: `grafana/otel-lgtm` (Tempo, Prometheus, Loki, Grafa
 
 ## Branch model (important)
 
-- **`master` is the clean starting point.** It contains only `README.md`, `CLAUDE.md`, `NOTES.md` (empty) and `guides/`. Never add lab output to `master`.
+- **`master` is the clean starting point.** It contains only `README.md`, `CLAUDE.md`, `NOTES.md` (empty), `.gitignore` and `guides/`. Never add lab output to `master`.
+- **The root `.gitignore` lives on `master`** and covers every file the guides generate but must not be versioned (Java agent `.jar`, Spring Initializr's `HELP.md`, `target/`, `__pycache__/`, `01-compose/logs/`, `03-gitops/bootstrap/`, `03-gitops/shared/onprem-logs/`). Ignored files stay on disk when switching branches, so rules that only existed on a practice branch would make them show up as untracked on `master`. If a guide starts generating a new artifact, add it here, not in the guide.
 - **Practitioners work on `practice/<username>` branches.** The directories `01-compose/`, `02-k8s/` and `03-gitops/` are created by following the guides and exist **only** on those branches. In Milestone 4, ArgoCD reads from the practitioner's branch (`targetRevision: practice/<username>`).
 - Changes to the guides themselves go on a separate branch from `master` and come back via PR to `master`.
 
@@ -24,6 +25,7 @@ Check the current branch before doing anything: what's appropriate differs a lot
 ```
 README.md            # how to use the repo (clone → branch → Milestone 1)
 CLAUDE.md            # this file
+.gitignore           # lab artifacts and secrets, shared by every branch
 NOTES.md             # empty on master; the practitioner's logbook on their branch
 guides/
   README.md          # index, conventions, general supporting material, self-assessment (10 questions)
@@ -38,6 +40,8 @@ guides/
 - **Language:** English throughout, including code comments, log messages, commit messages and identifiers.
 - **Narrative:** focus on OTel fundamentals. Don't reference specific clients, internal projects or private documents; the repo is shared organization-wide. Any links must be public.
 - **Paths:** all file operations target this repo. Use `cd "$(git rev-parse --show-toplevel)/<dir>"` instead of absolute paths like `~/code/...`. Every step that creates files must say which directory to create/enter and where commands run.
+- **Every code snippet that is (part of) a file starts with a comment naming its repo-relative path**, e.g. `# File: 01-compose/collector.yaml`, plus `· add under <key>:` / `· replace …` when it's a fragment (`//` for Java; after the shebang for scripts; inside the `{{- if }}` for Helm templates that can render empty). Command blocks say where they run (`cd "$(git rev-parse --show-toplevel)/<dir>"`).
+- **Say how to apply every change to a running stack.** After editing `collector.yaml` or a service in `docker-compose.yaml`: validate, then `docker compose up -d --force-recreate <service>` (not `restart`, which ignores Compose changes and can keep a stale single-file bind mount). App code changes: `docker compose up -d --build <service>`. New services: `docker compose up -d <service>`.
 - **Each guide keeps the same structure:** Supporting material (optional) → Before you start → numbered steps → verification → common problems → "You've got it if…" checklist → "For `NOTES.md`" → cleanup/commit.
 - **Identifiers are shared across milestones.** If you rename one, update it in every guide. Key ones: services `checkout-py`, `pricing-java`, `svc-new`, `svc-legacy`, `payments-legacy`, `payments-onprem`; processors `filter/noisy-logs`, `transform/pii`, `redaction`, `tail_sampling` (policies `errors`, `slow`, `rest-50`); exporters `otlphttp/lgtm`, `otlp/jaeger`; endpoint `/payment`; masks `[EMAIL]`, `[CARD]`, `[TAX_ID]`; clusters `region-a`, `region-b`; script `measure.sh`, generator `loggen.py`.
 - Milestone 2's "full reference config" becomes the Milestone 3 gateway and the Milestone 4 chart template: keep those three in sync.
