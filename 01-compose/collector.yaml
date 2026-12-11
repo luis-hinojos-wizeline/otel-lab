@@ -1,0 +1,61 @@
+# ───────── RECEIVERS: where data COMES IN ─────────
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317     # since v0.104 the default is localhost: in Docker you must open it explicitly
+      http:
+        endpoint: 0.0.0.0:4318
+
+# ───────── PROCESSORS: what is DONE to the data ─────────
+processors:
+  memory_limiter:                  # protects the collector from running out of memory (goes FIRST)
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+  resource:                        # tags everything that passes through here
+    attributes:
+      - key: collector.name
+        value: lab-collector
+        action: upsert
+  batch: {}                        # groups sends for efficiency (goes LAST)
+
+# ───────── EXPORTERS: where data GOES OUT ─────────
+exporters:
+  otlphttp/lgtm:                   # "type/name": you can have several of the same type
+    endpoint: http://lgtm:4318
+  debug:
+    verbosity: basic               # basic = 1 line per batch; detailed = full content
+
+# ───────── EXTENSIONS: collector capabilities that don't touch data ─────────
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+# ───────── SERVICE: what is ENABLED and how it's wired ─────────
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [otlphttp/lgtm, debug]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [otlphttp/lgtm, debug]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [otlphttp/lgtm, debug]
+  telemetry:
+    logs:
+      level: info
+    metrics:
+      level: detailed
+      readers:                     # collector's internal metrics on :8888/metrics (you'll use them in Milestone 2)
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
