@@ -70,7 +70,12 @@ otel-lab/03-gitops/
     └── cluster-region-b.yaml
 ```
 
-Add `03-gitops/bootstrap/` and `03-gitops/shared/onprem-logs/` to the `.gitignore` at the repo root (the one you created in Milestone 1).
+`03-gitops/bootstrap/` (tokens) and `03-gitops/shared/onprem-logs/` are already ignored by the root `.gitignore` that comes from `master`. Confirm it before creating any secret:
+
+```bash
+cd "$(git rev-parse --show-toplevel)"
+git check-ignore -v 03-gitops/bootstrap/cluster-region-b.yaml 03-gitops/shared/onprem-logs/legacy.log
+```
 
 ---
 
@@ -90,9 +95,10 @@ kubectl config get-contexts        # kind-region-a, kind-region-b
 
 ### 1.2 Shared backends on the `kind` network
 
-`03-gitops/shared/docker-compose.yaml` (initial version; steps 2 and 3 add more services):
+`03-gitops/shared/docker-compose.yaml` (initial version; steps 3 and 4 add more services):
 
 ```yaml
+# File: 03-gitops/shared/docker-compose.yaml
 name: shared
 services:
   lgtm:
@@ -151,6 +157,7 @@ kubectl --context kind-region-b create clusterrolebinding argocd-manager \
 TOKEN=$(kubectl --context kind-region-b -n kube-system create token argocd-manager --duration 720h)
 
 mkdir -p ../bootstrap && cat > ../bootstrap/cluster-region-b.yaml <<EOF
+# File: 03-gitops/bootstrap/cluster-region-b.yaml (NOT versioned: contains a token)
 apiVersion: v1
 kind: Secret
 metadata:
@@ -177,6 +184,7 @@ Turn the Milestone 3 manifests into a chart with per-cluster values. Paths below
 `charts/otel-stack/Chart.yaml`:
 
 ```yaml
+# File: 03-gitops/charts/otel-stack/Chart.yaml
 apiVersion: v2
 name: otel-stack
 version: 0.1.0
@@ -185,6 +193,7 @@ version: 0.1.0
 `charts/otel-stack/values.yaml`:
 
 ```yaml
+# File: 03-gitops/charts/otel-stack/values.yaml
 cluster: local
 region: local
 env: dev                      # → deployment.environment.name (the gateway routing depends on it)
@@ -211,6 +220,7 @@ cp 02-k8s/collectors/rbac.yaml 03-gitops/charts/otel-stack/templates/rbac.yaml
 `charts/otel-stack/templates/instrumentation.yaml`:
 
 ```yaml
+# File: 03-gitops/charts/otel-stack/templates/instrumentation.yaml
 apiVersion: v1
 kind: Namespace
 metadata: { name: apps }
@@ -235,6 +245,7 @@ spec:
 `charts/otel-stack/templates/agent.yaml` (the Milestone 3 agent with values and a conditional exporter):
 
 ```yaml
+# File: 03-gitops/charts/otel-stack/templates/agent.yaml
 apiVersion: opentelemetry.io/v1beta1
 kind: OpenTelemetryCollector
 metadata: { name: agent, namespace: observability }
@@ -325,6 +336,7 @@ spec:
 
 ```yaml
 {{- if eq .Values.gateway.mode "k8s" }}
+# File: 03-gitops/charts/otel-stack/templates/gateway.yaml (rendered only when gateway.mode is k8s)
 apiVersion: opentelemetry.io/v1beta1
 kind: OpenTelemetryCollector
 metadata: { name: gateway, namespace: observability }
@@ -447,6 +459,7 @@ cp ../02-k8s/apps/apps.yaml ../02-k8s/apps/loadgen.yaml ../02-k8s/apps/legacy.ya
 Add `charts/demo-apps/templates/telemetrygen.yaml` (the "noisy" service the rule filters):
 
 ```yaml
+# File: 03-gitops/charts/demo-apps/templates/telemetrygen.yaml
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: svc-new, namespace: apps }
@@ -471,6 +484,7 @@ spec:
 `appsets/cert-manager.yaml`:
 
 ```yaml
+# File: 03-gitops/appsets/cert-manager.yaml
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata: { name: cert-manager, namespace: argocd }
@@ -496,9 +510,10 @@ spec:
         syncOptions: [CreateNamespace=true, ServerSideApply=true]
 ```
 
-`appsets/otel-operator.yaml`: same skeleton with these changes:
+`appsets/otel-operator.yaml`: copy `appsets/cert-manager.yaml` and change `metadata.name` to `otel-operator`, plus these fields of `spec.template` (`goTemplate` and `generators` stay the same):
 
 ```yaml
+# File: 03-gitops/appsets/otel-operator.yaml · fields that differ from cert-manager.yaml (inside spec.template)
     metadata: { name: 'otel-operator-{{.cluster}}' }
       source:
         repoURL: https://open-telemetry.github.io/opentelemetry-helm-charts
@@ -517,6 +532,7 @@ spec:
 `appsets/otel-stack.yaml` (**this is where per-cluster differences live**):
 
 ```yaml
+# File: 03-gitops/appsets/otel-stack.yaml
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata: { name: otel-stack, namespace: argocd }
@@ -576,6 +592,7 @@ Wait until everything is `Synced/Healthy` (5–10 min). The first `otel-stack` a
 Tighten the rule to also drop `svc-new`'s WARN logs. In `03-gitops/charts/otel-stack/values.yaml`:
 
 ```yaml
+# File: 03-gitops/charts/otel-stack/values.yaml · replace logFilter:
 logFilter:
   conditions:
     - 'resource.attributes["service.name"] == "svc-new" and severity_number < SEVERITY_NUMBER_ERROR'
@@ -602,9 +619,10 @@ done
 
 ### 3.1 MinIO as "S3"
 
-Add to `03-gitops/shared/docker-compose.yaml`:
+Add to `03-gitops/shared/docker-compose.yaml`, under `services:`:
 
 ```yaml
+# File: 03-gitops/shared/docker-compose.yaml · add under services:
   minio:
     image: minio/minio:RELEASE.2025-04-22T22-12-26Z   # community image: pin an existing tag
     container_name: minio
@@ -625,6 +643,7 @@ Add to `03-gitops/shared/docker-compose.yaml`:
 `03-gitops/shared/onprem-collector.yaml`:
 
 ```yaml
+# File: 03-gitops/shared/onprem-collector.yaml
 receivers:
   filelog:
     include: [/var/log/onprem/*.log]
@@ -654,9 +673,10 @@ service:
     logs: { receivers: [filelog], processors: [batch], exporters: [awss3] }
 ```
 
-Add the service to `03-gitops/shared/docker-compose.yaml`:
+Add the service to `03-gitops/shared/docker-compose.yaml`, under `services:`:
 
 ```yaml
+# File: 03-gitops/shared/docker-compose.yaml · add under services:
   onprem-collector:
     image: otel/opentelemetry-collector-contrib:latest
     container_name: onprem-collector
@@ -689,9 +709,10 @@ The receiver is **alpha** and has two modes:
 - **time-range:** reads a fixed range (`starttime`–`endtime`) and finishes. Useful for *backfill*.
 - **SQS:** listens for S3 notifications on a queue and processes each new object. This is the mode for continuous operation on real AWS.
 
-The lab uses time-range. The config goes inside `gateway-ecs.yaml` (section 4) and takes the range from environment variables:
+The lab uses time-range. The config goes inside `03-gitops/shared/gateway-ecs.yaml` (you create it in section 4) and takes the range from environment variables:
 
 ```yaml
+# File: 03-gitops/shared/gateway-ecs.yaml · add under receivers: (section 4)
 receivers:
   awss3:
     starttime: "${env:S3_START}"
@@ -721,9 +742,10 @@ An ECS *task definition* is basically: image + config (file or variable) + envir
 - Exporters: `endpoint: http://lgtm:4318` and `endpoint: jaeger:4317`.
 - Logs pipeline: `receivers: [otlp, awss3]`.
 
-Add the service to `03-gitops/shared/docker-compose.yaml`:
+Add the service to `03-gitops/shared/docker-compose.yaml`, under `services:`:
 
 ```yaml
+# File: 03-gitops/shared/docker-compose.yaml · add under services:
   gateway-ecs:
     image: otel/opentelemetry-collector-contrib:latest
     container_name: gateway-ecs
@@ -753,6 +775,7 @@ In Loki, `{service_name="payments-onprem"}` should show the logs with their **or
 In `03-gitops/appsets/otel-stack.yaml`, change the `region-b` element:
 
 ```yaml
+# File: 03-gitops/appsets/otel-stack.yaml · replace the region-b element in generators[0].list.elements
           - { cluster: region-b, url: https://region-b-control-plane:6443, region: us-east-sim, env: dev, gatewayMode: external, gatewayEndpoint: "gateway-ecs:4317" }
 ```
 

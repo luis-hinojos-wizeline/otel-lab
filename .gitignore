@@ -1,3 +1,25 @@
+# Files generated while following the guides that must never be committed.
+#
+# This file lives on master on purpose. An ignore rule only applies while the
+# .gitignore that holds it is checked out: if these rules lived only on your
+# practice branch, the files below (which stay on disk) would show up as
+# untracked changes every time you switch back to master.
+
+# Milestone 1: downloaded Java agent, Spring Initializr extras and build output
 01-compose/otel/*.jar
+01-compose/apps/java-app/HELP.md
+**/.mvn/wrapper/maven-wrapper.jar
 **/target/
 **/__pycache__/
+
+# Milestone 2: log files written by loggen.py
+01-compose/logs/
+
+# Milestone 4: cluster credentials (tokens) and on-prem log files
+03-gitops/bootstrap/
+03-gitops/shared/onprem-logs/
+
+# Editors and OS
+.idea/
+*.iml
+.DS_Store

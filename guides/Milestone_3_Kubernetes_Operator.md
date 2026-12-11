@@ -63,6 +63,7 @@ The whole point of the Operator is that **the image contains nothing OTel-relate
 - **Python:** create `01-compose/apps/py-app/Dockerfile.k8s`, without `opentelemetry-*`:
 
 ```dockerfile
+# File: 01-compose/apps/py-app/Dockerfile.k8s
 FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.txt .
@@ -124,6 +125,7 @@ kubectl api-resources | grep -i opentelemetry # write down the apiVersions (v1be
 `02-k8s/backends/backends.yaml`:
 
 ```yaml
+# File: 02-k8s/backends/backends.yaml
 apiVersion: v1
 kind: Namespace
 metadata: { name: observability }
@@ -192,6 +194,7 @@ kubectl -n observability port-forward svc/jaeger 16686:16686
 `02-k8s/collectors/gateway.yaml`. It's the Milestone 2 config without `filelog` (file logs are now read by the agent):
 
 ```yaml
+# File: 02-k8s/collectors/gateway.yaml
 apiVersion: opentelemetry.io/v1beta1
 kind: OpenTelemetryCollector
 metadata: { name: gateway, namespace: observability }
@@ -286,6 +289,7 @@ Among other things, the Operator created `deploy/gateway-collector`, `svc/gatewa
 `02-k8s/collectors/rbac.yaml` (the Operator creates the `agent-collector` ServiceAccount):
 
 ```yaml
+# File: 02-k8s/collectors/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata: { name: otel-agent }
@@ -312,6 +316,7 @@ subjects:
 `02-k8s/collectors/agent.yaml`:
 
 ```yaml
+# File: 02-k8s/collectors/agent.yaml
 apiVersion: opentelemetry.io/v1beta1
 kind: OpenTelemetryCollector
 metadata: { name: agent, namespace: observability }
@@ -417,6 +422,7 @@ kubectl -n observability logs ds/agent-collector | grep -iE "error|warn" | head
 `02-k8s/instrumentation/instrumentation.yaml`:
 
 ```yaml
+# File: 02-k8s/instrumentation/instrumentation.yaml
 apiVersion: v1
 kind: Namespace
 metadata: { name: apps }
@@ -460,6 +466,7 @@ kubectl -n apps get instrumentation
 `02-k8s/apps/apps.yaml`:
 
 ```yaml
+# File: 02-k8s/apps/apps.yaml
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: java-app, namespace: apps }
@@ -512,6 +519,7 @@ spec: { selector: { app: py-app }, ports: [{ port: 5000 }] }
 `02-k8s/apps/loadgen.yaml`:
 
 ```yaml
+# File: 02-k8s/apps/loadgen.yaml
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: loadgen, namespace: apps }
@@ -539,6 +547,7 @@ spec:
 `02-k8s/apps/legacy.yaml` (a **non-instrumented** app that only writes to stdout):
 
 ```yaml
+# File: 02-k8s/apps/legacy.yaml
 apiVersion: v1
 kind: Namespace
 metadata: { name: legacy }
@@ -656,7 +665,12 @@ kubectl -n apps get pods                             # does it have an initConta
 
 ### 9.4 Endpoint with the wrong port (gRPC vs. HTTP)
 
-Change the `Instrumentation` endpoint to `:4317` and restart both apps.
+Change the endpoint in `02-k8s/instrumentation/instrumentation.yaml` to `:4317`, apply it and restart both apps (from the repo root):
+
+```bash
+kubectl apply -f 02-k8s/instrumentation/instrumentation.yaml
+kubectl -n apps rollout restart deploy/java-app deploy/py-app
+```
 
 - **Symptom:** export errors appear in the app logs (Python: *"Failed to export … "*). Nothing useful shows up in the collector.
 - **Lesson:** Python only exports over HTTP; an HTTP endpoint against a gRPC port fails. Always match protocol and port.

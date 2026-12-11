@@ -76,13 +76,15 @@ otel-lab/                           # root of this repo (on your branch)
         └── java-app/ (Spring Boot project + Dockerfile)
 ```
 
-Add a `.gitignore` at the **root** of the repo (from `01-compose/` that's `../.gitignore`):
+You don't need to create a `.gitignore`: the one at the repo root **comes from `master`** and already ignores everything the lab generates (the Java agent `01-compose/otel/*.jar`, Spring Initializr's `HELP.md`, `target/`, `__pycache__/`, the Milestone 2 logs and the Milestone 4 secrets). Check it:
 
-```gitignore
-01-compose/otel/*.jar
-**/target/
-**/__pycache__/
+```bash
+cd "$(git rev-parse --show-toplevel)"
+git check-ignore -v 01-compose/otel/opentelemetry-javaagent.jar   # prints the .gitignore rule that matches
+cd 01-compose
 ```
+
+> **Why it lives on `master`:** an ignore rule only applies while the `.gitignore` that holds it is checked out. When you `git switch master`, the files tracked on your branch disappear, but ignored files (the agent `.jar`, `HELP.md`, `target/`) **stay on disk**. If the rules only existed on your branch, `git status` on `master` would list them as untracked. If you need to ignore something else, add it to this root `.gitignore` on your branch, and propose it via PR to `master` if every practitioner will hit it.
 
 ---
 
@@ -91,6 +93,7 @@ Add a `.gitignore` at the **root** of the repo (from `01-compose/` that's `../.g
 Create `01-compose/.env` (you are inside `01-compose/`, so the file is `.env`):
 
 ```dotenv
+# File: 01-compose/.env
 # Pin concrete versions as soon as you confirm them (avoid "latest" day to day)
 OTELCOL_VERSION=latest
 LGTM_VERSION=latest
@@ -99,6 +102,7 @@ LGTM_VERSION=latest
 Create `01-compose/docker-compose.yaml` (initial version, backend only):
 
 ```yaml
+# File: 01-compose/docker-compose.yaml
 services:
   lgtm:
     image: grafana/otel-lgtm:${LGTM_VERSION}
@@ -126,6 +130,7 @@ Open <http://localhost:3000> (admin/admin). Under **Connections → Data sources
 Create `01-compose/collector.yaml`:
 
 ```yaml
+# File: 01-compose/collector.yaml
 # ───────── RECEIVERS: where data COMES IN ─────────
 receivers:
   otlp:
@@ -191,9 +196,10 @@ service:
 
 > **Golden rule:** a component you define but do **not** list in `service.pipelines` (or `service.extensions`) **does not run**. It's beginners' mistake #1.
 
-Add the collector to `docker-compose.yaml`:
+Add the collector to `01-compose/docker-compose.yaml`, under `services:` (same indentation as `lgtm:`):
 
 ```yaml
+# File: 01-compose/docker-compose.yaml · add under services:
   otelcol:
     image: otel/opentelemetry-collector-contrib:${OTELCOL_VERSION}
     container_name: otelcol
@@ -209,9 +215,10 @@ Add the collector to `docker-compose.yaml`:
       - lgtm
 ```
 
-Validate the configuration **before** starting:
+Validate the configuration **before** starting (from `01-compose/`):
 
 ```bash
+cd "$(git rev-parse --show-toplevel)/01-compose"
 docker run --rm -v "$PWD/collector.yaml:/c.yaml:ro" \
   otel/opentelemetry-collector-contrib:latest validate --config=/c.yaml
 # No output = valid config
@@ -242,16 +249,18 @@ The three files in this section go in `01-compose/apps/py-app/` (you created it 
 cd apps/py-app
 ```
 
-`apps/py-app/requirements.txt`:
+`01-compose/apps/py-app/requirements.txt`:
 
 ```text
+# File: 01-compose/apps/py-app/requirements.txt
 flask==3.*
 requests==2.*
 ```
 
-`apps/py-app/app.py`:
+`01-compose/apps/py-app/app.py`:
 
 ```python
+# File: 01-compose/apps/py-app/app.py
 import logging
 import os
 import random
@@ -294,9 +303,10 @@ if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)
 ```
 
-`apps/py-app/Dockerfile`:
+`01-compose/apps/py-app/Dockerfile`:
 
 ```dockerfile
+# File: 01-compose/apps/py-app/Dockerfile
 FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.txt .
@@ -324,9 +334,12 @@ curl -s https://start.spring.io/starter.tgz \
   -d dependencies=web | tar -xzf -
 ```
 
-Stay inside `01-compose/apps/java-app/`. Create `src/main/java/lab/javaapp/PriceController.java`:
+> Initializr also generates a `HELP.md` and its own `.gitignore`. `HELP.md` is ignored by the root `.gitignore`, so it won't show up as a change on your branch or on `master`.
+
+Stay inside `01-compose/apps/java-app/`. Create `01-compose/apps/java-app/src/main/java/lab/javaapp/PriceController.java`:
 
 ```java
+// File: 01-compose/apps/java-app/src/main/java/lab/javaapp/PriceController.java
 package lab.javaapp;
 
 import java.util.Map;
@@ -349,9 +362,10 @@ public class PriceController {
 }
 ```
 
-`apps/java-app/Dockerfile` (**the image does NOT include the agent**: it's mounted at runtime, just like the Operator will do):
+`01-compose/apps/java-app/Dockerfile` (**the image does NOT include the agent**: it's mounted at runtime, just like the Operator will do):
 
 ```dockerfile
+# File: 01-compose/apps/java-app/Dockerfile
 FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /src
 COPY . .
@@ -376,9 +390,10 @@ curl -sL -o otel/opentelemetry-javaagent.jar \
 
 ## 6. Step 4: `OTEL_*` variables and the full Compose file (30 min)
 
-Add the apps to `01-compose/docker-compose.yaml` (from here on, commands run in `01-compose/`):
+Add the apps to `01-compose/docker-compose.yaml`, under `services:` (from here on, commands run in `01-compose/`):
 
 ```yaml
+# File: 01-compose/docker-compose.yaml · add under services:
   py-app:
     build: ./apps/py-app
     container_name: py-app
@@ -422,9 +437,10 @@ Add the apps to `01-compose/docker-compose.yaml` (from here on, commands run in 
 
 > In the current semantic conventions the environment attribute is `deployment.environment.name`. You'll see `deployment.environment` in older blog posts.
 
-Bring everything up and generate traffic:
+Bring everything up and generate traffic. `up -d --build` builds the two app images and starts every service in the file; services that are already running and unchanged (`lgtm`, `otelcol`) are left alone:
 
 ```bash
+cd "$(git rev-parse --show-toplevel)/01-compose"
 docker compose up -d --build
 docker compose ps        # all 4 services "running"
 
@@ -445,7 +461,16 @@ done
 docker compose logs -f otelcol
 ```
 
-You'll see lines like `Traces {"resource spans": 2, "spans": 7}`. To see the **full content**, switch to `verbosity: detailed`, restart the collector with `docker compose restart otelcol` and inspect a span. Identify:
+You'll see lines like `Traces {"resource spans": 2, "spans": 7}`. To see the **full content**, switch to `verbosity: detailed` in `01-compose/collector.yaml`, recreate the collector and inspect a span:
+
+```bash
+docker compose up -d --force-recreate otelcol   # the collector only reads its config at startup
+docker compose logs -f otelcol
+```
+
+> **Why `--force-recreate` and not `restart`:** `docker compose restart` reuses the existing container, so it ignores any change you made to `docker-compose.yaml` (volumes, ports, environment). Also, many editors save by replacing the file, and a single-file bind mount (`./collector.yaml:/etc/otelcol/config.yaml`) can keep pointing at the old version. Recreating the container avoids both surprises. You'll use this command every time you change `collector.yaml`.
+
+Identify:
 
 - `Resource attributes`: `service.name`, `deployment.environment.name`, `team`, `collector.name` (added by your `resource` processor), `telemetry.sdk.language`.
 - `Span`: `Trace ID`, `Parent ID`, `Name` (`GET /checkout`), `Kind` (`Server` or `Client`) and `Status`.
@@ -478,6 +503,8 @@ Switch back to `basic` when done: `detailed` is very noisy.
 | Python trace without the Java span | `requests` isn't instrumented | Make sure `opentelemetry-bootstrap` ran **after** installing `requests` |
 | `unknown_service` in Grafana | Missing `OTEL_SERVICE_NAME` | Set it |
 | The collector reports `Exporting failed` | lgtm still starting | Wait and check lgtm's logs; `retry_on_failure` recovers on its own |
+| A change to `collector.yaml` or `docker-compose.yaml` has no effect | The container wasn't recreated (`restart` doesn't reapply Compose changes) | `docker compose up -d --force-recreate otelcol` |
+| `HELP.md` or the agent `.jar` show up in `git status` | You're on a branch without the root `.gitignore` | Make sure your branch includes the `.gitignore` from `master` (`git checkout master -- .gitignore`) |
 
 ---
 
@@ -499,8 +526,10 @@ Switch back to `basic` when done: `detailed` is very noisy.
 ## 12. Cleanup and commit
 
 ```bash
-docker compose down          # keeps the built images for Milestone 2
+cd "$(git rev-parse --show-toplevel)/01-compose"
+docker compose down          # keeps the built images for Milestone 2 (it starts again with "docker compose up -d")
 cd "$(git rev-parse --show-toplevel)"
+git status --short           # no .jar, HELP.md or target/ in the list: the root .gitignore covers them
 git add . && git commit -m "Milestone 1: first pipeline with Docker Compose"
 ```
 
