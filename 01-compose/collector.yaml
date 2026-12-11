@@ -6,6 +6,13 @@ receivers:
         endpoint: 0.0.0.0:4317     # since v0.104 the default is localhost: in Docker you must open it explicitly
       http:
         endpoint: 0.0.0.0:4318
+  prometheus/self:
+    config:
+      scrape_configs:
+        - job_name: otelcol
+          scrape_interval: 10s
+          static_configs:
+            - targets: ["localhost:8888"]
 
 # ───────── PROCESSORS: what is DONE to the data ─────────
 processors:
@@ -18,6 +25,12 @@ processors:
       - key: collector.name
         value: lab-collector
         action: upsert
+  # filter/noisy-logs:
+  #   error_mode: ignore
+  #   logs:
+  #     log_record:
+  #       # Each OTTL condition that evaluates to TRUE => the log is DROPPED
+  #       - 'resource.attributes["service.name"] == "svc-new" and severity_number < SEVERITY_NUMBER_WARN'
   batch: {}                        # groups sends for efficiency (goes LAST)
 
 # ───────── EXPORTERS: where data GOES OUT ─────────
@@ -41,11 +54,12 @@ service:
       processors: [memory_limiter, resource, batch]
       exporters: [otlphttp/lgtm, debug]
     metrics:
-      receivers: [otlp]
+      receivers: [otlp, prometheus/self]
       processors: [memory_limiter, resource, batch]
       exporters: [otlphttp/lgtm, debug]
     logs:
       receivers: [otlp]
+      # processors: [memory_limiter, resource, filter/noisy-logs, batch]
       processors: [memory_limiter, resource, batch]
       exporters: [otlphttp/lgtm, debug]
   telemetry:

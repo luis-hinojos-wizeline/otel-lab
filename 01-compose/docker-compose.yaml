@@ -51,3 +51,9 @@ services:
       OTEL_LOGS_EXPORTER: otlp
       OTEL_METRIC_EXPORT_INTERVAL: "10000"
     depends_on: [otelcol]
+  jaeger:
+    image: jaegertracing/jaeger:latest     # Jaeger v2 (built on top of the OTel collector). Pin the version.
+    container_name: jaeger
+    ports:
+      - "16686:16686"                       # UI
+    # Receives OTLP on jaeger:4317 / jaeger:4318 inside the Compose network

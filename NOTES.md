@@ -52,3 +52,45 @@ Why write this down: the Java agent and the Python packages are **not pinned** (
 - The JVM reads `JAVA_TOOL_OPTIONS` at startup as extra flags, so `ENTRYPOINT` doesn't change. Check: `docker compose logs java-app | head` should show `Picked up JAVA_TOOL_OPTIONS`.
 - This is the same mechanism the Operator uses in Milestone 3 (initContainer copies the jar into an `emptyDir` instead of a bind mount).
 - Watch out: if the jar hasn't been downloaded before `docker compose up`, Docker creates an empty *directory* at that path and the JVM fails (`Error opening zip file or JAR manifest missing`).
+
+
+---
+
+# Milestone 2 · Processors, routing and logs
+
+## Concepts
+
+### Processor order
+En un pipeline de telemetría con OTEL es buena práctica primero esclarecer un memory_limiter para evitar saturación de memoria y ahorrar recursos. Seguido a esto conviene aplicar filtros y sampleos, así nos aseguramos de tratar unicamente la data util. Después, es conveniente aplicar enmascaramiento a data sensible. Finalmente 
+
+<!-- TODO: finish in your own words: why batch goes LAST, and the tail_sampling exception (gateway, not agent; loadbalancing by traceID) -->
+
+## Measurements
+
+### 2.1 Filter `svc-new` INFO logs (`./measure.sh 60 'otelcol_(receiver_accepted|exporter_sent)_log_records'`)
+
+| | `receiver_accepted_log_records` (/s) | `exporter_sent_log_records{exporter="otlphttp/lgtm"}` (/s) |
+|---|---|---|
+| Without `filter/noisy-logs` | | |
+| With `filter/noisy-logs` | | |
+
+Expected: ≈ 10/s accepted in both; sent goes from ≈ 10/s to ≈ 5/s. In Loki, `{service_name="svc-new"}` only shows ERROR after the filter.
+
+## Gotchas
+
+### A receiver only feeds the signals it produces (hit it)
+- Symptom: `validate` → `failed to create "prometheus/self" receiver for data type "logs": telemetry type is not supported`.
+- Cause: I added `prometheus/self` to the `traces`, `metrics` **and** `logs` pipelines. A Prometheus scrape only produces **metrics**.
+- Fix: `prometheus/self` only in `service.pipelines.metrics.receivers`; `traces` and `logs` keep `[otlp]`.
+- Rule: each component's README has a "Supported pipeline types" table. `otlp` = all three; `prometheus` = metrics; `filelog` = logs. `validate` stops at the first error, so fixing one pipeline can reveal the next.
+
+### Applying changes: `up -d --force-recreate`, not `restart`
+- The collector reads `collector.yaml` only at startup.
+- `docker compose restart` reuses the same container: it ignores changes to `docker-compose.yaml` (new volumes, ports), and with editors that save by replacing the file, a single-file bind mount can keep the old `collector.yaml`.
+- Workflow: `validate` → `docker compose up -d --force-recreate otelcol` → `docker compose logs --tail 20 otelcol`. For app code: `docker compose up -d --build py-app`.
+
+### zsh doesn't split unquoted variables (hit it)
+- Symptom: Loki empty, `tg-*` containers `Exited (1)`; `docker logs tg-new-info` → `unknown flag: --otlp-endpoint otelcol:4317 --otlp-insecure --duration 10m`.
+- Cause: `common="--otlp-endpoint … --duration 10m"` + unquoted `$common`. bash splits it into separate flags; zsh (macOS default) passes it as **one** argument.
+- Fix: an array, which works in both shells: `common=(--otlp-endpoint otelcol:4317 --otlp-insecure --duration 10m)` and `"${common[@]}"`.
+- Lesson: after starting load generators, check `docker ps -a --filter name=tg-` before assuming the pipeline is wrong. "No data in the backend" can be a dead generator, not the collector.
