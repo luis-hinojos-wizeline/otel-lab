@@ -31,7 +31,6 @@ services:
       OTEL_TRACES_EXPORTER: otlp
       OTEL_METRICS_EXPORTER: otlp
       OTEL_LOGS_EXPORTER: otlp
-      OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED: "true"   # without this Python does NOT send logs
       OTEL_METRIC_EXPORT_INTERVAL: "10000"                         # 10 s to see metrics quickly in the lab
       JAVA_URL: http://java-app:8080
     depends_on: [otelcol, java-app]

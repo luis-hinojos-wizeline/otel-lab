@@ -20,17 +20,47 @@ processors:
     check_interval: 1s
     limit_percentage: 80
     spike_limit_percentage: 20
+  filter/noisy-logs:
+    error_mode: ignore
+    logs:
+      log_record:
+        # Each OTTL condition that evaluates to TRUE => the log is DROPPED
+        - 'resource.attributes["service.name"] == "svc-new" and severity_number < SEVERITY_NUMBER_WARN'
+  tail_sampling:
+    decision_wait: 10s          # how long to wait for the full trace before deciding
+    num_traces: 50000           # traces held in memory (size it: it's pure memory)
+    policies:                   # all are evaluated; if ANY says "sample", the trace is kept
+      - name: errors
+        type: status_code
+        status_code: { status_codes: [ERROR] }
+      - name: slow
+        type: latency
+        latency: { threshold_ms: 500 }
+      - name: rest-50
+        type: probabilistic
+        probabilistic: { sampling_percentage: 50 }
+  transform/pii:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - replace_pattern(body, "[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}", "[EMAIL]")
+          - replace_pattern(body, "[0-9]{4}[ -]?[0-9]{4}[ -]?[0-9]{4}[ -]?[0-9]{4}", "[CARD]")
+          - replace_pattern(body, "[A-ZÑ&]{3,4}[0-9]{6}[A-Z0-9]{3}", "[TAX_ID]")
+    trace_statements:
+      - context: span
+        statements:
+          - replace_all_patterns(attributes, "value", "[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}", "[EMAIL]")
+  redaction:
+    allow_all_keys: true            # don't delete keys; only mask VALUES that match
+    blocked_values:
+      - "[0-9]{4}[ -]?[0-9]{4}[ -]?[0-9]{4}[ -]?[0-9]{4}"   # card
+    summary: info                   # adds redaction.* attributes describing what was masked
   resource:                        # tags everything that passes through here
     attributes:
       - key: collector.name
         value: lab-collector
         action: upsert
-  # filter/noisy-logs:
-  #   error_mode: ignore
-  #   logs:
-  #     log_record:
-  #       # Each OTTL condition that evaluates to TRUE => the log is DROPPED
-  #       - 'resource.attributes["service.name"] == "svc-new" and severity_number < SEVERITY_NUMBER_WARN'
   batch: {}                        # groups sends for efficiency (goes LAST)
 
 # ───────── EXPORTERS: where data GOES OUT ─────────
@@ -51,7 +81,7 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, resource, batch]
+      processors: [memory_limiter, transform/pii, redaction, tail_sampling, batch]
       exporters: [otlphttp/lgtm, debug]
     metrics:
       receivers: [otlp, prometheus/self]
@@ -59,8 +89,7 @@ service:
       exporters: [otlphttp/lgtm, debug]
     logs:
       receivers: [otlp]
-      # processors: [memory_limiter, resource, filter/noisy-logs, batch]
-      processors: [memory_limiter, resource, batch]
+      processors: [memory_limiter, filter/noisy-logs, transform/pii, batch]
       exporters: [otlphttp/lgtm, debug]
   telemetry:
     logs:

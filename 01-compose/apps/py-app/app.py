@@ -35,6 +35,21 @@ def error():
     raise RuntimeError("simulated failure")
 
 
+@app.get("/payment")
+def payment():
+    # tax_id uses the Mexican RFC format; adapt the regex in 3.2 to your country's ID format
+    email, card, tax_id = "john.doe@example.com", "4111 1111 1111 1111", "PEPJ800101AB1"
+    try:  # span attribute (the OTel API is available thanks to auto-instrumentation)
+        from opentelemetry import trace
+        span = trace.get_current_span()
+        span.set_attribute("user.email", email)
+        span.set_attribute("payment.card", card)
+    except ImportError:
+        pass
+    log.info("payment accepted customer=%s card=%s tax_id=%s", email, card, tax_id)
+    return "ok\n"
+
+
 if __name__ == "__main__":
     # no debug/reloader: Flask's reloader breaks auto-instrumentation
     app.run(host="0.0.0.0", port=5000)
