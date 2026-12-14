@@ -319,6 +319,10 @@ CMD ["opentelemetry-instrument", "python", "app.py"]
 ```
 
 > `opentelemetry-bootstrap` checks which libraries are installed and adds their instrumentation. That's why it runs **after** installing `flask` and `requests`.
+>
+> **Logs:** `opentelemetry-bootstrap` also installs `opentelemetry-instrumentation-logging`, which attaches an OTLP handler to Python's `logging` module. Recent releases attach it by default, and `OTEL_LOGS_EXPORTER=otlp` makes the SDK send those records to the collector. **Don't set `OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED`**, which older tutorials recommend: current SDKs no longer support it, and with it set to `true` the instrumentation skips its own handler, so **no logs are exported at all**. The app's startup output then shows two warnings: *"… is no longer supported"* and *"Skipping installation of LoggingHandler …"*.
+>
+> These `pip install` lines aren't pinned, so every `--build` can pull a newer SDK with different behavior. Write the installed versions in `NOTES.md` (`docker compose exec py-app pip list | grep opentelemetry`).
 
 ---
 
@@ -406,7 +410,6 @@ Add the apps to `01-compose/docker-compose.yaml`, under `services:` (from here o
       OTEL_TRACES_EXPORTER: otlp
       OTEL_METRICS_EXPORTER: otlp
       OTEL_LOGS_EXPORTER: otlp
-      OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED: "true"   # without this Python does NOT send logs
       OTEL_METRIC_EXPORT_INTERVAL: "10000"                         # 10 s to see metrics quickly in the lab
       JAVA_URL: http://java-app:8080
     depends_on: [otelcol, java-app]
@@ -499,7 +502,7 @@ Switch back to `basic` when done: `detailed` is very noisy.
 | The collector starts and crashes | YAML error or unknown component | `validate --config` and `docker compose logs otelcol` |
 | Apps don't reach the collector | `localhost` endpoint or crossed port/protocol | Check `OTEL_EXPORTER_OTLP_ENDPOINT` and `PROTOCOL` |
 | `connection refused` from the app | The collector listens on `localhost` inside the container | `endpoint: 0.0.0.0:4318` in the receiver |
-| Python sends traces but no logs | Missing `OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED` or logger level | Set the variable to `true` and `logging.basicConfig(level=INFO)` |
+| Python sends traces but no logs | `OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED=true` with a recent SDK (startup warning *"Skipping installation of LoggingHandler"*), `OTEL_LOGS_EXPORTER` missing, or logger level | Remove the variable and `docker compose up -d --force-recreate py-app`; set `OTEL_LOGS_EXPORTER: otlp` and `logging.basicConfig(level=INFO)` |
 | Python trace without the Java span | `requests` isn't instrumented | Make sure `opentelemetry-bootstrap` ran **after** installing `requests` |
 | `unknown_service` in Grafana | Missing `OTEL_SERVICE_NAME` | Set it |
 | The collector reports `Exporting failed` | lgtm still starting | Wait and check lgtm's logs; `retry_on_failure` recovers on its own |
@@ -521,7 +524,7 @@ Switch back to `basic` when done: `detailed` is very noisy.
 - Versions used (collector, Java agent, Python).
 - The `0.0.0.0` vs. `localhost` gotcha in receivers.
 - gRPC 4317 vs. HTTP 4318 and which default each SDK uses.
-- That Python needs logs enabled explicitly and Java doesn't.
+- That Python needs logs enabled explicitly (`OTEL_LOGS_EXPORTER=otlp`) and Java doesn't, and how its log setup changed between SDK versions.
 
 ## 12. Cleanup and commit
 

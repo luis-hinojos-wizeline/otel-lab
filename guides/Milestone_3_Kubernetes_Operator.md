@@ -449,13 +449,14 @@ spec:
   python:
     env:
       - { name: OTEL_LOGS_EXPORTER, value: otlp }
-      - { name: OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED, value: "true" }
 ```
 
 ```bash
 kubectl apply -f 02-k8s/instrumentation/instrumentation.yaml
 kubectl -n apps get instrumentation
 ```
+
+> **Python logs:** don't add `OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED`. Recent Python auto-instrumentation images export logs through `opentelemetry-instrumentation-logging`, which skips its handler when that variable is `true`, so no logs are sent. If the Python app sends traces but no logs, check the pod's startup output (`kubectl -n apps logs deploy/py-app`) for *"Skipping installation of LoggingHandler"*. Only an older Operator whose Python image predates this change still needs the variable: verify against your version.
 
 > **Agent endpoint:** here we use the DaemonSet's Service for simplicity, so traffic may land on the agent of **another** node. In production you usually send to the agent on the **same node** (with `hostPort` and the node IP via `status.hostIP`) so that `k8sattributes` and load distribution are consistent. Note it down as a design question.
 
