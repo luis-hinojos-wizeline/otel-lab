@@ -239,7 +239,6 @@ spec:
   python:
     env:
       - { name: OTEL_LOGS_EXPORTER, value: otlp }
-      - { name: OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED, value: "true" }
 ```
 
 `charts/otel-stack/templates/agent.yaml` (the Milestone 3 agent with values and a conditional exporter):
