@@ -2,6 +2,8 @@ services:
   lgtm:
     image: grafana/otel-lgtm:${LGTM_VERSION}
     container_name: lgtm
+    environment:
+      LOKI_EXTRA_ARGS: "-pattern-ingester.enabled=true"
     ports:
       - "3000:3000"   # Grafana (user/password: admin/admin)
     # NOTE: we do NOT publish lgtm's 4317/4318 on the host. YOUR collector will use those ports.
@@ -12,6 +14,7 @@ services:
     command: ["--config=/etc/otelcol/config.yaml"]
     volumes:
       - ./collector.yaml:/etc/otelcol/config.yaml:ro
+      - ./logs:/var/log/lab:ro
     ports:
       - "4317:4317"     # OTLP gRPC
       - "4318:4318"     # OTLP HTTP

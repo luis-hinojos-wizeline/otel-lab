@@ -1,5 +1,24 @@
 # ───────── RECEIVERS: where data COMES IN ─────────
 receivers:
+  filelog/legacy:
+    include: [/var/log/lab/*.log]
+    start_at: end
+    operators:
+      - type: json_parser                    # parses the line into attributes.*
+        timestamp:
+          parse_from: attributes.ts
+          layout_type: gotime
+          layout: "2006-01-02T15:04:05.999999Z07:00"
+        severity:
+          parse_from: attributes.level       # INFO/WARN/ERROR → severity_number
+      - type: move                           # the clean message becomes the body
+        from: attributes.msg
+        to: body
+      - type: remove
+        field: attributes.ts
+      - type: add                            # without service.name, Loki labels it unknown_service
+        field: resource["service.name"]
+        value: payments-legacy
   otlp:
     protocols:
       grpc:
@@ -65,10 +84,15 @@ processors:
 
 # ───────── EXPORTERS: where data GOES OUT ─────────
 exporters:
-  otlphttp/lgtm:                   # "type/name": you can have several of the same type
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls: { insecure: true }
+    sending_queue: { enabled: true, queue_size: 5000 }
+    retry_on_failure: { enabled: true, initial_interval: 5s, max_interval: 30s, max_elapsed_time: 300s }
+  otlphttp/lgtm:
     endpoint: http://lgtm:4318
-  debug:
-    verbosity: basic               # basic = 1 line per batch; detailed = full content
+    sending_queue: { enabled: true, queue_size: 5000 }
+    retry_on_failure: { enabled: true }
 
 # ───────── EXTENSIONS: collector capabilities that don't touch data ─────────
 extensions:
@@ -79,18 +103,24 @@ extensions:
 service:
   extensions: [health_check]
   pipelines:
-    traces:
+    traces:                       # entry pipeline: processes ONCE
       receivers: [otlp]
       processors: [memory_limiter, transform/pii, redaction, tail_sampling, batch]
-      exporters: [otlphttp/lgtm, debug]
+      exporters: [routing]
+    traces/lgtm:
+      receivers: [routing]
+      exporters: [otlphttp/lgtm]
+    traces/jaeger:
+      receivers: [routing]
+      exporters: [otlp/jaeger]
     metrics:
       receivers: [otlp, prometheus/self]
       processors: [memory_limiter, resource, batch]
-      exporters: [otlphttp/lgtm, debug]
+      exporters: [otlphttp/lgtm]
     logs:
-      receivers: [otlp]
+      receivers: [otlp, filelog/legacy]
       processors: [memory_limiter, filter/noisy-logs, transform/pii, batch]
-      exporters: [otlphttp/lgtm, debug]
+      exporters: [otlphttp/lgtm]
   telemetry:
     logs:
       level: info
@@ -102,3 +132,10 @@ service:
               prometheus:
                 host: 0.0.0.0
                 port: 8888
+connectors:
+  routing:
+    default_pipelines: [traces/jaeger]          # anything that doesn't match a rule
+    error_mode: ignore
+    table:
+      - statement: route() where attributes["deployment.environment.name"] == "prod"   # resource context by default
+        pipelines: [traces/lgtm, traces/jaeger]
