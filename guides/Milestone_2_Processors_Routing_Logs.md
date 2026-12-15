@@ -111,12 +111,23 @@ curl -s localhost:13133 | jq .status       # "Server available"
 |---|---|
 | `collector.yaml` | `docker compose up -d --force-recreate otelcol` (after validating) |
 | `otelcol` in `docker-compose.yaml` (volumes, ports) | `docker compose up -d --force-recreate otelcol` |
+| `lgtm` in `docker-compose.yaml` (e.g. `LOKI_EXTRA_ARGS`) | `docker compose up -d --force-recreate lgtm` (wipes lgtm's data: it has no volume) |
 | A new service in `docker-compose.yaml` (e.g. `jaeger`) | `docker compose up -d <service>` |
 | App code (`apps/py-app/app.py`) | `docker compose up -d --build py-app` |
 
 > `docker compose restart otelcol` is **not** enough: it reuses the container, ignores changes to `docker-compose.yaml` and, with editors that save by replacing the file, may keep reading the old `collector.yaml`.
 
 ### 0.5 Start the stack
+
+First, turn on Loki's **pattern ingester**, which section 5.3 needs. Loki 3.x ships with it disabled, and `grafana/otel-lgtm` doesn't enable it, so the Patterns tab would stay empty. The image passes `LOKI_EXTRA_ARGS` straight to Loki. In `01-compose/docker-compose.yaml`, in the existing `lgtm` service:
+
+```yaml
+# File: 01-compose/docker-compose.yaml · add under services.lgtm:
+    environment:
+      LOKI_EXTRA_ARGS: "-pattern-ingester.enabled=true"   # Drain-based log patterns (Drilldown → Logs → Patterns)
+```
+
+Then start everything:
 
 ```bash
 cd "$(git rev-parse --show-toplevel)/01-compose"
@@ -530,6 +541,8 @@ Check in Loki with `{service_name="payments-legacy"}`:
 
 ### 5.3 Patterns: baseline vs. novelty
 
+> Patterns come from Loki's pattern ingester, which you enabled in [0.5](#05-start-the-stack). If you skipped it, add `LOKI_EXTRA_ARGS` to the `lgtm` service now and apply with `docker compose up -d --force-recreate lgtm`. lgtm has no volume, so this **wipes** its data, and patterns only cover lines ingested after the restart: the collector's `sending_queue` buffers in the meantime, and the generator keeps writing.
+
 1. Leave the baseline running ~10 min.
 2. In Grafana, go to **Drilldown → Logs**, pick `payments-legacy` and open the **Patterns** tab. You should see ~4 patterns with the variable parts as `<_>`, e.g. `user <_> logged in from <_>`. That's what the **Drain** algorithm does: it groups lines that differ only in variable tokens.
 3. Write down the patterns and their volume. That's your **baseline**.
@@ -559,7 +572,8 @@ kill %1
 | A `$` gets "eaten" in the config | The collector expands `${...}` as an environment variable | Write `$$` for a literal `$` |
 | A config change has no effect | The collector wasn't recreated, or you used `restart` after editing `docker-compose.yaml` | `docker compose up -d --force-recreate otelcol` ([0.4](#04-how-to-apply-a-change)) |
 | `filelog` reads nothing | `start_at: end` and the file gets no new lines, or the volume isn't mounted (container not recreated after editing `docker-compose.yaml`) | `docker compose up -d --force-recreate otelcol`; `docker inspect otelcol --format '{{json .Mounts}}'`; keep the generator running |
-| The Patterns tab doesn't show up | Low volume or a short time window | Widen the range to the last hour and wait a few minutes |
+| Patterns tab: "Pattern matching has not been configured … `--pattern-ingester.enabled=true`" | Loki's pattern ingester is off (the default in Loki 3.x and in `grafana/otel-lgtm`) | Add `LOKI_EXTRA_ARGS: "-pattern-ingester.enabled=true"` to `lgtm` ([0.5](#05-start-the-stack)); `docker compose up -d --force-recreate lgtm`; wait a few minutes for new lines |
+| The Patterns tab shows no patterns (ingester enabled) | Low volume, a short time window, or the lines arrived before the ingester was enabled | Widen the range to the last hour and wait a few minutes |
 
 ---
 
